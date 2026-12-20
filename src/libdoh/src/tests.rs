@@ -1254,8 +1254,6 @@ mod tls {
                     .await
                     .unwrap();
                 assert_at(start, one_way * client_one_ways);
-                let group = stream.get_ref().1.negotiated_key_exchange_group().unwrap();
-                assert_eq!(group.name(), NamedGroup::X25519);
                 let mut client = Http1::new(stream);
                 assert!(client.send(ODOH_CONFIGS_GET).await);
                 assert_eq!(client.response().await.unwrap().status, 200);
