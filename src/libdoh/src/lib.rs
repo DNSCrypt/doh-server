@@ -479,12 +479,15 @@ impl<R: Resolver> DoH<R> {
         // Send query and get response
         let (parts, _) = req.into_parts();
         let dns_response = match self
-            .resolve(query_packet, DoHType::Json, parts.headers, ctx)
+            .resolve(query_packet.clone(), DoHType::Json, parts.headers, ctx)
             .await
         {
             Ok(resp) => resp,
             Err(e) => return http_error(StatusCode::from(e)),
         };
+        if !dns::response_matches_query(&query_packet, &dns_response.packet) {
+            return http_error(StatusCode::from(DoHError::UpstreamIssue));
+        }
 
         // Parse DNS response to JSON
         match dns_json::parse_dns_to_json(&dns_response.packet) {

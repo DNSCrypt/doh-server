@@ -354,6 +354,56 @@ mod upstream_tcp {
     }
 }
 
+mod upstream_udp {
+    use super::*;
+
+    async fn responder(mutate: fn(&mut Vec<u8>)) -> SocketAddr {
+        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = udp.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut packet = [0u8; 4096];
+            while let Ok((len, client)) = udp.recv_from(&mut packet).await {
+                let mut response = packet[..len].to_vec();
+                response[2] |= 0x80;
+                mutate(&mut response);
+                let _ = udp.send_to(&response, client).await;
+            }
+        });
+        addr
+    }
+
+    async fn lookup(mutate: fn(&mut Vec<u8>)) -> Result<DnsResponse, DoHError> {
+        let addr = responder(mutate).await;
+        let server = test_server(
+            test_globals(&runtime::Handle::current()),
+            test_forwarder(addr),
+        );
+        let ctx = request_context(&server);
+        query_upstream(&server, &ctx).await
+    }
+
+    #[test]
+    fn responses_that_do_not_match_the_query_are_rejected() {
+        real_time_runtime().block_on(async {
+            let cases: [(&str, fn(&mut Vec<u8>)); 5] = [
+                ("transaction ID", |response| response[0] ^= 0x01),
+                ("question name", |response| response[13] ^= 0x01),
+                ("question type", |response| response[25] ^= 0x01),
+                ("question class", |response| response[27] ^= 0x01),
+                ("response bit", |response| response[2] &= !0x80),
+            ];
+            for (field, mutate) in cases {
+                let result = lookup(mutate).await;
+                assert!(
+                    matches!(result, Err(DoHError::UpstreamIssue)),
+                    "accepted a response with a different {}",
+                    field
+                );
+            }
+        });
+    }
+}
+
 pub(crate) fn paused_runtime() -> Runtime {
     runtime::Builder::new_current_thread()
         .enable_all()
@@ -1577,7 +1627,10 @@ impl Resolver for Echo {
     }
 
     async fn resolve(&self, query: Query) -> Result<DnsResponse, DoHError> {
-        let packet = query.packet.clone();
+        let mut packet = query.packet.clone();
+        if packet.len() >= 3 {
+            packet[2] |= 0x80;
+        }
         self.queries.lock().unwrap().push(query);
         if let Some(error) = self.error {
             return Err(error());
@@ -1760,6 +1813,27 @@ mod resolvers {
                     );
                 }
             }
+        });
+    }
+
+    struct WrongId(Echo);
+
+    impl Resolver for WrongId {
+        async fn resolve(&self, query: Query) -> Result<DnsResponse, DoHError> {
+            let mut response = self.0.resolve(query).await?;
+            response.packet[0] ^= 0xff;
+            Ok(response)
+        }
+    }
+
+    #[test]
+    fn json_responses_with_a_different_transaction_id_are_rejected() {
+        paused_runtime().block_on(async {
+            let server = test_server(offline_globals(T), WrongId(Echo::new()));
+            let mut client = Http1::new(connect(&server));
+            let json = get_accepting("name=example.com&type=A", "application/dns-json");
+            assert!(client.send(&json).await);
+            assert_eq!(client.response().await.unwrap().status, 502);
         });
     }
 

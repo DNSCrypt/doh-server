@@ -90,6 +90,9 @@ impl Resolver for Forwarder {
                 return Err(DoHError::UpstreamIssue);
             }
             packet.truncate(len);
+            if !dns::response_matches_query(&query, &packet) {
+                return Err(DoHError::UpstreamIssue);
+            }
         }
 
         if dns::is_truncated(&packet) {
@@ -126,6 +129,9 @@ impl Resolver for Forwarder {
                 .read_exact(&mut packet)
                 .await
                 .map_err(DoHError::Io)?;
+            if !dns::response_matches_query(&query, &packet) {
+                return Err(DoHError::UpstreamIssue);
+            }
         }
 
         let ttl = if dns::is_recoverable_error(&packet) {

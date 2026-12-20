@@ -7,6 +7,7 @@ const DNS_MAX_HOSTNAME_SIZE: usize = 256;
 const DNS_MAX_PACKET_SIZE: usize = 4096;
 const DNS_OFFSET_QUESTION: usize = DNS_HEADER_SIZE;
 
+const DNS_FLAGS_QR: u16 = 1u16 << 15;
 const DNS_FLAGS_TC: u16 = 1u16 << 9;
 
 pub const DNS_TYPE_OPT: u16 = 41;
@@ -87,6 +88,75 @@ pub(crate) fn skip_name(packet: &[u8], offset: usize) -> Result<usize, Error> {
         }
     }
     Ok(offset)
+}
+
+fn parse_question(packet: &[u8]) -> Result<(Vec<Vec<u8>>, u16, u16), Error> {
+    ensure!(packet.len() >= DNS_OFFSET_QUESTION, "Short packet");
+    ensure!(qdcount(packet) == 1, "No question");
+    let packet_len = packet.len();
+    let mut offset = DNS_OFFSET_QUESTION;
+    let mut next_offset = None;
+    let mut name_len = 0usize;
+    let mut jumps = 0usize;
+    let mut labels = Vec::new();
+    loop {
+        ensure!(offset < packet_len, "Name extends beyond packet");
+        let label_len = packet[offset] as usize;
+        if label_len & 0xc0 == 0xc0 {
+            ensure!(offset + 1 < packet_len, "Incomplete compression pointer");
+            let pointer = ((label_len & 0x3f) << 8) | packet[offset + 1] as usize;
+            ensure!(pointer < packet_len, "Compression pointer out of bounds");
+            if next_offset.is_none() {
+                next_offset = Some(offset + 2);
+            }
+            jumps += 1;
+            ensure!(jumps <= 128, "Compression pointer cycle");
+            offset = pointer;
+            continue;
+        }
+        ensure!(label_len & 0xc0 == 0, "Unsupported label type");
+        offset += 1;
+        if label_len == 0 {
+            break;
+        }
+        ensure!(
+            offset + label_len <= packet_len,
+            "Label extends beyond packet"
+        );
+        name_len += label_len + 1;
+        ensure!(name_len <= DNS_MAX_HOSTNAME_SIZE, "Name too long");
+        labels.push(packet[offset..offset + label_len].to_ascii_lowercase());
+        offset += label_len;
+    }
+    let end = next_offset.unwrap_or(offset);
+    ensure!(packet_len - end >= 4, "Incomplete question");
+    let qtype = BigEndian::read_u16(&packet[end..end + 2]);
+    let qclass = BigEndian::read_u16(&packet[end + 2..end + 4]);
+    Ok((labels, qtype, qclass))
+}
+
+/// Whether `response` is a DNS response to `query`.
+///
+/// Compares the transaction ID and question name (case-insensitively), type,
+/// and class, and requires the response bit to be set.
+pub fn response_matches_query(query: &[u8], response: &[u8]) -> bool {
+    if query.len() < DNS_OFFSET_QUESTION || response.len() < DNS_OFFSET_QUESTION {
+        return false;
+    }
+    if query[..2] != response[..2] {
+        return false;
+    }
+    if BigEndian::read_u16(&response[DNS_OFFSET_FLAGS..]) & DNS_FLAGS_QR == 0 {
+        return false;
+    }
+    let (
+        Ok((query_name, query_type, query_class)),
+        Ok((response_name, response_type, response_class)),
+    ) = (parse_question(query), parse_question(response))
+    else {
+        return false;
+    };
+    query_name == response_name && query_type == response_type && query_class == response_class
 }
 
 pub(crate) fn traverse_rrs<F: FnMut(usize) -> Result<(), Error>>(
@@ -288,4 +358,78 @@ pub fn add_edns_padding(packet: &mut Vec<u8>) -> Result<(), Error> {
     );
     packet.extend(&edns_padding_prr);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn query() -> Vec<u8> {
+        let mut packet = vec![0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+        packet.extend_from_slice(b"\x07Example\x03com\x00\x00\x01\x00\x01");
+        packet
+    }
+
+    fn make_response(query: &[u8]) -> Vec<u8> {
+        let mut packet = query.to_vec();
+        packet[2] |= 0x80;
+        packet
+    }
+
+    #[test]
+    fn matches_response_ignoring_name_case() {
+        let query = query();
+        let mut response = make_response(&query);
+        response[13..20].make_ascii_lowercase();
+        assert!(response_matches_query(&query, &response));
+    }
+
+    #[test]
+    fn rejects_response_with_a_different_id_or_question() {
+        let query = query();
+        let mut response = make_response(&query);
+        response[0] ^= 1;
+        assert!(!response_matches_query(&query, &response));
+
+        let mut response = make_response(&query);
+        response[13] ^= 1;
+        assert!(!response_matches_query(&query, &response));
+
+        let mut response = make_response(&query);
+        response[25] ^= 1;
+        assert!(!response_matches_query(&query, &response));
+
+        let mut response = make_response(&query);
+        response[27] ^= 1;
+        assert!(!response_matches_query(&query, &response));
+    }
+
+    #[test]
+    fn rejects_non_responses_and_malformed_packets() {
+        let query = query();
+        let mut response = make_response(&query);
+        response[2] &= !0x80;
+        assert!(!response_matches_query(&query, &response));
+
+        assert!(!response_matches_query(&query, &query));
+
+        let response = make_response(&query);
+        assert!(!response_matches_query(
+            &query,
+            &response[..DNS_OFFSET_QUESTION - 1]
+        ));
+        assert!(!response_matches_query(
+            &query,
+            &response[..DNS_OFFSET_QUESTION]
+        ));
+        assert!(!response_matches_query(
+            &query,
+            &response[..response.len() - 1]
+        ));
+
+        let mut malformed = response;
+        malformed[12] = 0xc0;
+        malformed[13] = 0xff;
+        assert!(!response_matches_query(&query, &malformed));
+    }
 }
