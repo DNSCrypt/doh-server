@@ -104,6 +104,9 @@ doh-proxy -H 'doh.example.com' -u 127.0.0.1:53 -g 203.0.113.1
 doh-proxy -H 'doh.example.com' -u 127.0.0.1:53 -i /path/to/cert.pem -I /path/to/key.pem
 ```
 
+> `doh-proxy` is meant to be used with a local DNS resolver, usually running on the same host.
+> Public resolvers such as `8.8.8.8` and the default `9.9.9.9` are only there for quick testing.
+
 ### Complete Usage Reference
 
 ```text
@@ -144,7 +147,7 @@ OPTIONS:
 
 ### Example Configurations
 
-**Basic setup with custom DNS resolver:**
+**Quick test with a public DNS resolver:**
 ```sh
 doh-proxy -H 'doh.example.com' -u 8.8.8.8:53 -g 203.0.113.1
 ```
