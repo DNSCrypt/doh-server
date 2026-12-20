@@ -529,10 +529,11 @@ Unless you are using intermediate certificates, your safest option is probably t
 
 Go back to the online DNS stamp calculator, and copy&paste the hash (in this example: `f61e576877da9650294cccb5f96c75fcb71bda1bbc4646367c4ebeda89d7318f`).
 
-If you are using Let's Encrypt, don't pin the intermediate certificate, which can change every time the certificate is renewed.
-Pin the cross-signed ISRG root certificates that your server sends along with it instead.
+If you are using Let's Encrypt, don't pin its intermediate certificate.
+It can change every time the certificate is renewed.
 
-Include all three of these hashes in your stamp, even if your certificate only uses one of them.
+Use these three hashes instead, and put all of them in your stamp, even if your certificate only uses one.
+
 In the online DNS stamp calculator, paste them as a single line:
 
 ```text
