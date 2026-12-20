@@ -7,6 +7,7 @@ const DNS_MAX_HOSTNAME_SIZE: usize = 256;
 const DNS_MAX_PACKET_SIZE: usize = 4096;
 const DNS_OFFSET_QUESTION: usize = DNS_HEADER_SIZE;
 
+const DNS_FLAGS_QR: u16 = 1u16 << 15;
 const DNS_FLAGS_TC: u16 = 1u16 << 9;
 
 pub const DNS_TYPE_OPT: u16 = 41;
@@ -87,6 +88,27 @@ pub(crate) fn skip_name(packet: &[u8], offset: usize) -> Result<usize, Error> {
         }
     }
     Ok(offset)
+}
+
+pub(crate) fn is_response_to(response: &[u8], query: &[u8]) -> bool {
+    if response.len() < DNS_HEADER_SIZE
+        || response[..DNS_OFFSET_FLAGS] != query[..DNS_OFFSET_FLAGS]
+        || BigEndian::read_u16(&response[DNS_OFFSET_FLAGS..]) & DNS_FLAGS_QR == 0
+    {
+        return false;
+    }
+    if qdcount(response) == 0 {
+        return true;
+    }
+    let Ok(name_end) = skip_name(query, DNS_OFFSET_QUESTION) else {
+        return false;
+    };
+    let end = name_end + 4;
+    response.len() >= end
+        && query.len() >= end
+        && response[DNS_OFFSET_QUESTION..name_end]
+            .eq_ignore_ascii_case(&query[DNS_OFFSET_QUESTION..name_end])
+        && response[name_end..end] == query[name_end..end]
 }
 
 pub(crate) fn traverse_rrs<F: FnMut(usize) -> Result<(), Error>>(

@@ -62,6 +62,9 @@ impl Resolver for Forwarder {
         let client_ip = (self.enable_ecs && query.kind != DoHType::Oblivious)
             .then(|| edns_ecs::extract_client_ip(&query.headers, query.remote_addr));
         let mut query = query.packet;
+        if query.len() < MIN_DNS_PACKET_LEN {
+            return Err(DoHError::Incomplete);
+        }
         let _ = dns::set_edns_max_payload_size(&mut query, MAX_DNS_RESPONSE_LEN as _);
         if let Some(client_ip) = client_ip {
             if let Err(e) = edns_ecs::add_ecs_to_packet(
@@ -73,20 +76,25 @@ impl Resolver for Forwarder {
                 log::warn!("Failed to add EDNS Client Subnet: {}", e);
             }
         }
+        let client_id = BigEndian::read_u16(&query);
+        BigEndian::write_u16(&mut query, rand::random());
         let mut packet = vec![0; MAX_DNS_RESPONSE_LEN];
 
         {
             let socket = UdpSocket::bind(&self.local_bind_address)
                 .await
                 .map_err(DoHError::Io)?;
-            let expected_server_address = self.server_address;
             socket
                 .send_to(&query, &self.server_address)
                 .map_err(DoHError::Io)
                 .await?;
-            let (len, response_server_address) =
-                socket.recv_from(&mut packet).map_err(DoHError::Io).await?;
-            if len < MIN_DNS_PACKET_LEN || expected_server_address != response_server_address {
+            let len = loop {
+                let (len, address) = socket.recv_from(&mut packet).map_err(DoHError::Io).await?;
+                if address == self.server_address && dns::is_response_to(&packet[..len], &query) {
+                    break len;
+                }
+            };
+            if len < MIN_DNS_PACKET_LEN {
                 return Err(DoHError::UpstreamIssue);
             }
             packet.truncate(len);
@@ -126,7 +134,12 @@ impl Resolver for Forwarder {
                 .read_exact(&mut packet)
                 .await
                 .map_err(DoHError::Io)?;
+            if !dns::is_response_to(&packet, &query) {
+                return Err(DoHError::UpstreamIssue);
+            }
         }
+
+        BigEndian::write_u16(&mut packet, client_id);
 
         let ttl = if dns::is_recoverable_error(&packet) {
             self.err_ttl

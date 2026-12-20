@@ -260,6 +260,44 @@ mod config {
     }
 }
 
+mod upstream_udp {
+    use super::*;
+
+    #[test]
+    fn ids_are_random_and_mismatched_responses_are_ignored() {
+        real_time_runtime().block_on(async {
+            let upstream = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let server = test_server(
+                test_globals(&runtime::Handle::current()),
+                test_forwarder(upstream.local_addr().unwrap()),
+            );
+            let ctx = request_context(&server);
+            let mut ids = std::collections::HashSet::new();
+            for _ in 0..4 {
+                let reply = async {
+                    let mut packet = [0; 512];
+                    let (len, client) = upstream.recv_from(&mut packet).await.unwrap();
+                    let response = &mut packet[..len];
+                    ids.insert([response[0], response[1]]);
+                    response[2] |= 0x80;
+                    for offset in [0, 2, 13, 26, 28] {
+                        response[offset] ^= 0x81;
+                        upstream.send_to(response, client).await.unwrap();
+                        response[offset] ^= 0x81;
+                    }
+                    response[13..20].make_ascii_uppercase();
+                    upstream.send_to(response, client).await.unwrap();
+                };
+                let (result, _) = futures::join!(query_upstream(&server, &ctx), reply);
+                let packet = result.unwrap().packet;
+                assert_eq!(packet[..2], dns_query()[..2]);
+                assert_eq!(&packet[13..20], b"EXAMPLE");
+            }
+            assert!(ids.len() > 1);
+        });
+    }
+}
+
 mod upstream_tcp {
     use super::*;
 
