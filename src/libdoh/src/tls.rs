@@ -14,6 +14,7 @@ use tokio::{
 };
 use tokio_rustls::{
     rustls::{
+        crypto::aws_lc_rs,
         pki_types::{
             pem::PemObject, CertificateDer, PrivateKeyDer, PrivatePkcs1KeyDer, PrivatePkcs8KeyDer,
         },
@@ -95,27 +96,22 @@ where
         keys
     };
 
-    let mut server_config = certs_keys
+    let provider = Arc::new(aws_lc_rs::default_provider());
+    let signing_key = certs_keys
         .into_iter()
-        .find_map(|certs_key| {
-            let server_config_builder = ServerConfig::builder().with_no_client_auth();
-            let signing_key = server_config_builder
-                .crypto_provider()
-                .key_provider
-                .load_private_key(certs_key)
-                .ok()?;
-            let certified_key = CertifiedKey::new(certs.clone(), signing_key);
-            Some(
-                server_config_builder
-                    .with_cert_resolver(Arc::new(SingleCertAndKey::from(certified_key))),
-            )
-        })
+        .find_map(|certs_key| provider.key_provider.load_private_key(certs_key).ok())
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Unable to find a valid certificate and key",
             )
         })?;
+    let certified_key = CertifiedKey::new(certs, signing_key);
+    let mut server_config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("aws-lc-rs supports the default TLS versions")
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(SingleCertAndKey::from(certified_key)));
     server_config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(TlsAcceptor::from(Arc::new(server_config)))
 }

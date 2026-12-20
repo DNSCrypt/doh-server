@@ -911,13 +911,10 @@ mod tls {
     use tokio_rustls::rustls::client::danger::{
         HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier,
     };
-    use tokio_rustls::rustls::crypto::{
-        ring, ActiveKeyExchange, CryptoProvider, SharedSecret, SupportedKxGroup,
-    };
+    use tokio_rustls::rustls::crypto::{aws_lc_rs, aws_lc_rs::kx_group, CryptoProvider};
     use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName, UnixTime};
     use tokio_rustls::rustls::{
-        self, ClientConfig, DigitallySignedStruct, NamedGroup, SignatureScheme,
-        SupportedProtocolVersion,
+        self, ClientConfig, DigitallySignedStruct, SignatureScheme, SupportedProtocolVersion,
     };
     use tokio_rustls::{client::TlsStream, TlsConnector};
 
@@ -1006,7 +1003,7 @@ mod tls {
     where
         IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
-        handshake_with(ring::default_provider(), io, versions, alpn).await
+        handshake_with(aws_lc_rs::default_provider(), io, versions, alpn).await
     }
 
     async fn handshake_with<IO>(
@@ -1022,45 +1019,11 @@ mod tls {
         connector(provider, versions, alpn).connect(name, io).await
     }
 
-    /// A group the server doesn't support, offered first so that the server
-    /// has to answer with a HelloRetryRequest for X25519.
-    #[derive(Debug)]
-    struct UnsupportedGroup;
-
-    static UNSUPPORTED_GROUP: UnsupportedGroup = UnsupportedGroup;
-
-    impl SupportedKxGroup for UnsupportedGroup {
-        fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, rustls::Error> {
-            Ok(Box::new(UnsupportedKeyShare))
-        }
-
-        fn name(&self) -> NamedGroup {
-            NamedGroup::X448
-        }
-    }
-
-    struct UnsupportedKeyShare;
-
-    impl ActiveKeyExchange for UnsupportedKeyShare {
-        fn complete(self: Box<Self>, _peer_pub_key: &[u8]) -> Result<SharedSecret, rustls::Error> {
-            Err(rustls::Error::General(
-                "X448 is never negotiated".to_string(),
-            ))
-        }
-
-        fn pub_key(&self) -> &[u8] {
-            &[0x42; 56]
-        }
-
-        fn group(&self) -> NamedGroup {
-            NamedGroup::X448
-        }
-    }
-
+    /// The server doesn't enable MLKEM768, so it has to ask the client for another key share.
     fn hello_retry_provider() -> CryptoProvider {
         CryptoProvider {
-            kx_groups: vec![&UNSUPPORTED_GROUP, ring::kx_group::X25519],
-            ..ring::default_provider()
+            kx_groups: vec![kx_group::MLKEM768, kx_group::X25519MLKEM768],
+            ..aws_lc_rs::default_provider()
         }
     }
 
@@ -1248,7 +1211,7 @@ mod tls {
                 let provider = if hello_retry {
                     hello_retry_provider()
                 } else {
-                    ring::default_provider()
+                    aws_lc_rs::default_provider()
                 };
                 let stream = handshake_with(provider, client_io, versions, b"http/1.1")
                     .await

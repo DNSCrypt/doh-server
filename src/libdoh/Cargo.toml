@@ -46,9 +46,9 @@ tokio = { version = "1", features = [
 ] }
 urlencoding = "2"
 tokio-rustls = { version = "0.26", default-features = false, features = [
+    "aws-lc-rs",
     "early-data",
     "logging",
-    "ring",
     "tls12",
 ], optional = true }
 
